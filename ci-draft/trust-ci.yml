@@ -1,0 +1,70 @@
+# DRAFT for Group A (Platform). This file does nothing where it is now:
+# GitHub only runs workflows from .github/workflows/. If Group A approves it,
+# they move it to .github/workflows/trust-ci.yml. It does not touch ci.yml.
+#
+# What it does: on changes in securevote-trust/, start a throw-away PostgreSQL
+# 18 container, set up the Trust databases, run all tests, store a few votes
+# and verify the hash chain.
+# The passwords below exist only inside this temporary CI container.
+# Check that the action versions match the ones Group A uses in ci.yml.
+
+name: trust-ci
+
+on:
+  push:
+    paths: ["securevote-trust/**"]
+  pull_request:
+    paths: ["securevote-trust/**"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci-only-admin-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    defaults:
+      run:
+        working-directory: securevote-trust
+
+    env:
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_NAME: securevote_trust
+      ADMIN_USER: postgres
+      ADMIN_PASSWORD: ci-only-admin-password
+      APP_PASSWORD: ci-only-app-password
+      AUDITOR_PASSWORD: ci-only-auditor-password
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Create roles, databases and tables
+        run: python setup_db.py
+
+      - name: Run the tests
+        run: pytest -v
+
+      - name: Store three votes and verify the chain
+        run: |
+          python submit.py --election election-1 --choice candidate-a
+          python submit.py --election election-1 --choice candidate-b
+          python submit.py --election election-1 --choice candidate-a
+          python verify_chain.py --election election-1

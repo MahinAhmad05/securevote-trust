@@ -1,0 +1,12 @@
+# Local settings with passwords - never commit
+.env
+
+# Anchors from local test data differ on every PC. Anchors for the shared
+# MVP database are added on purpose with: git add -f anchors/<file>.json
+anchors/*.json
+
+# Python virtual environment and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
