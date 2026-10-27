@@ -6,6 +6,7 @@ protect against" must be updated.
 """
 
 from canonical import compute_payload_hash, compute_token_hash, make_ballot_row
+from submit import submit_ballot
 
 VOTES = {"token-1": "candidate-a", "token-2": "candidate-b", "token-3": "candidate-b", "token-4": "candidate-a"}
 
@@ -47,3 +48,17 @@ def test_superuser_can_switch_off_the_triggers(vote, tamper, admin_conn):
     vote("candidate-a")
     assert tamper("UPDATE trust.ballot SET choice = 'candidate-b'") == 1
     assert admin_conn.execute("SELECT choice FROM trust.ballot").fetchone()[0] == "candidate-b"
+
+
+def test_a_token_is_not_bound_to_an_election(app_conn, token, ballot):
+    """Group B's tokens hold only jti, iat and exp: they do not say which election they are for.
+
+    So a token that Group B issued for election-1 is also accepted in
+    referendum-1, and a voter who may vote in one election can vote in
+    another. One token still gives only one vote in total, because used_token
+    is unique across elections. If Group B adds an election_id claim,
+    submit_ballot() checks it and this test must be updated.
+    """
+    issued_for_election_1 = token()  # Group B knows the election, but the token does not say it
+    assert submit_ballot(app_conn, issued_for_election_1, ballot("yes", "referendum-1")) == {"status": "RECORDED"}
+    assert submit_ballot(app_conn, issued_for_election_1, ballot()) == {"status": "ALREADY_VOTED"}

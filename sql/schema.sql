@@ -18,11 +18,12 @@ SET ROLE sv_owner;
 -- ---------------------------------------------------------------------------
 
 -- Which tokens have been used. Stops double voting: the primary key makes the
--- database itself refuse the same token twice in one election.
+-- database itself refuse the same token twice, in any election. Group B's
+-- tokens do not say which election they are for, so one token gives one vote
+-- in total, not one vote per election.
 CREATE TABLE trust.used_token (
-    election_id text     NOT NULL,
-    token_hash  char(64) NOT NULL,  -- SHA-256 (hex) of the token id (jti), never the token
-    PRIMARY KEY (election_id, token_hash)
+    election_id text     NOT NULL,  -- the election the token was used in (for the counts)
+    token_hash  char(64) PRIMARY KEY  -- SHA-256 (hex) of the token id (jti), never the token
 );
 
 -- The ballots. Nothing here points to a token or a voter, and there is no time.

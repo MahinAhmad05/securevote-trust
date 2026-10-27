@@ -8,16 +8,31 @@ test database.
 
 Tests that do not use these fixtures (hash rules, check functions) run
 without PostgreSQL.
-"""
 
-import uuid
+Vote tokens: the tests sign their own tokens in Group B's format with a test
+key pair made in a temporary folder. IDENTITY_JWKS points to that key's JWKS
+for the whole test run, so the setting in your .env is not used and your
+dev-identity/ folder is never touched.
+"""
 
 import psycopg
 import pytest
 
 import db
+import dev_identity
 import setup_db
 from submit import submit_ballot
+
+
+@pytest.fixture(scope="session", autouse=True)
+def test_identity(tmp_path_factory):
+    """A test key pair standing in for Group B. Returns the folder with its keys."""
+    key_dir = tmp_path_factory.mktemp("test-identity")
+    jwks_path = dev_identity.ensure_keys(key_dir)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("IDENTITY_JWKS", str(jwks_path))
+        patch.setattr(dev_identity, "DEFAULT_KEY_DIR", key_dir)  # also used by submit.py's command line
+        yield key_dir
 
 
 @pytest.fixture(scope="session")
@@ -63,9 +78,9 @@ def owner_conn(admin_conn):
     admin_conn.execute("RESET ROLE")
 
 
-def make_token(election_id: str = "election-1", jti: str | None = None) -> dict:
-    """A mock token in the format adapters.parse_token expects."""
-    return {"jti": jti or uuid.uuid4().hex, "election_id": election_id}
+def make_token(jti: str | None = None, election_id: str | None = None) -> str:
+    """A signed token like Group B's (jti, iat, exp; no election_id unless given)."""
+    return dev_identity.make_token(jti=jti, election_id=election_id)
 
 
 def make_ballot(choice: str = "candidate-a", election_id: str = "election-1") -> dict:
@@ -74,10 +89,22 @@ def make_ballot(choice: str = "candidate-a", election_id: str = "election-1") ->
 
 
 @pytest.fixture
+def token():
+    """Sign a test token: token(), token(jti="t1"), token(election_id="election-1")."""
+    return make_token
+
+
+@pytest.fixture
+def ballot():
+    """Make a mock ballot: ballot(), ballot("yes", "referendum-1")."""
+    return make_ballot
+
+
+@pytest.fixture
 def vote(app_conn):
     """Cast one vote as sv_app: vote("candidate-b"), vote(jti="t1"), vote(election_id=..., choice=...)."""
     def _vote(choice: str = "candidate-a", election_id: str = "election-1", jti: str | None = None) -> dict:
-        return submit_ballot(app_conn, make_token(election_id, jti), make_ballot(choice, election_id))
+        return submit_ballot(app_conn, make_token(jti), make_ballot(choice, election_id))
     return _vote
 
 

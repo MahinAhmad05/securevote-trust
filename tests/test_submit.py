@@ -1,7 +1,6 @@
 """Tests for submit.py: storing votes, double voting, bad input and the chain."""
 
 import threading
-import uuid
 
 import pytest
 
@@ -18,6 +17,7 @@ from canonical import (
 from submit import submit_ballot
 
 RECORDED = {"status": "RECORDED"}
+VALID = "valid-token"  # replaced by a freshly signed token inside the test
 
 
 def test_valid_vote_gives_one_row_in_each_table(vote, counts):
@@ -36,10 +36,22 @@ def test_same_token_twice_is_refused_and_stores_nothing(vote, counts):
     assert counts() == {"used_token": 1, "ballot": 1, "audit_log": 1}
 
 
-def test_same_token_id_in_another_election_is_a_different_token(vote, counts):
+def test_same_token_in_another_election_is_refused(vote, counts):
+    # Group B's tokens do not say which election they are for, so one token gives one vote in total.
     assert vote("candidate-a", jti="token-1") == RECORDED
-    assert vote("yes", election_id="referendum-1", jti="token-1") == RECORDED
-    assert counts()["ballot"] == 2
+    assert vote("yes", election_id="referendum-1", jti="token-1") == {"status": "ALREADY_VOTED"}
+    assert counts() == {"used_token": 1, "ballot": 1, "audit_log": 1}
+
+
+def test_token_for_another_election_is_rejected(app_conn, counts, token, ballot):
+    # If a token ever carries an election_id, it must match the ballot.
+    result = submit_ballot(app_conn, token(election_id="election-1"), ballot("yes", "referendum-1"))
+    assert result == {"status": "REJECTED", "reason": "token and ballot are for different elections"}
+    assert counts() == {"used_token": 0, "ballot": 0, "audit_log": 0}
+
+
+def test_token_for_the_same_election_is_accepted(app_conn, token, ballot):
+    assert submit_ballot(app_conn, token(election_id="election-1"), ballot()) == RECORDED
 
 
 def test_only_a_hash_of_the_token_is_stored(vote, admin_conn):
@@ -67,20 +79,19 @@ def test_ballot_table_has_no_time_and_no_link_columns(admin_conn):
 
 
 @pytest.mark.parametrize("raw_token, raw_ballot", [
-    ({"jti": "t", "election_id": "election-1"}, {"election_id": "referendum-1", "choice": "yes"}),  # mismatch
-    ({"jti": "t", "election_id": "election-1"}, {"election_id": "election-1", "choice": "candidate-x"}),  # bad choice
-    ({"jti": "t", "election_id": "nope"}, {"election_id": "nope", "choice": "candidate-a"}),  # unknown election
-    ({"jti": "t", "election_id": "election-1"}, {"election_id": "election-1", "choice": " candidate-a"}),  # no trimming
-    ({"jti": "t", "election_id": "election-1"}, {"election_id": "election-1", "choice": "candidate-a", "x": 1}),
-    ({"jti": "", "election_id": "election-1"}, {"election_id": "election-1", "choice": "candidate-a"}),
-    ({"jti": 123, "election_id": "election-1"}, {"election_id": "election-1", "choice": "candidate-a"}),
-    ({"election_id": "election-1"}, {"election_id": "election-1", "choice": "candidate-a"}),
+    (VALID, {"election_id": "election-1", "choice": "candidate-x"}),  # bad choice
+    (VALID, {"election_id": "nope", "choice": "candidate-a"}),  # unknown election
+    (VALID, {"election_id": "election-1", "choice": " candidate-a"}),  # no trimming
+    (VALID, {"election_id": "election-1", "choice": "candidate-a", "x": 1}),  # extra field
+    (VALID, None),  # no ballot
+    ({"jti": "t", "election_id": "election-1"}, {"election_id": "election-1", "choice": "candidate-a"}),  # old mock
     ("not-a-token", {"election_id": "election-1", "choice": "candidate-a"}),
-    ({"jti": "t", "election_id": "election-1"}, None),
-    ({"jti": "t" * 129, "election_id": "election-1"}, {"election_id": "election-1", "choice": "candidate-a"}),
-    ({"jti": "t\x00", "election_id": "election-1"}, {"election_id": "election-1", "choice": "candidate-a"}),
+    ("", {"election_id": "election-1", "choice": "candidate-a"}),
+    (None, {"election_id": "election-1", "choice": "candidate-a"}),
 ])
-def test_bad_input_is_rejected_and_stores_nothing(app_conn, counts, raw_token, raw_ballot):
+def test_bad_input_is_rejected_and_stores_nothing(app_conn, counts, token, raw_token, raw_ballot):
+    if raw_token == VALID:
+        raw_token = token()
     result = submit_ballot(app_conn, raw_token, raw_ballot)
     assert result["status"] == "REJECTED"
     assert counts() == {"used_token": 0, "ballot": 0, "audit_log": 0}
@@ -128,7 +139,7 @@ def test_ballot_ids_are_random_uuid_v4(vote, admin_conn):
     assert versions == {4}
 
 
-def test_votes_at_the_same_time_keep_the_chain_intact(test_db, admin_conn, counts):
+def test_votes_at_the_same_time_keep_the_chain_intact(test_db, admin_conn, counts, token):
     """8 voters x 10 votes in parallel threads: no lost votes, no duplicate seq, valid links."""
     errors = []
 
@@ -136,8 +147,7 @@ def test_votes_at_the_same_time_keep_the_chain_intact(test_db, admin_conn, count
         try:
             with db.connect("app", dbname=test_db) as conn:
                 for _ in range(10):
-                    token = {"jti": uuid.uuid4().hex, "election_id": "election-1"}
-                    result = submit_ballot(conn, token, {"election_id": "election-1", "choice": "candidate-a"})
+                    result = submit_ballot(conn, token(), {"election_id": "election-1", "choice": "candidate-a"})
                     assert result == RECORDED
         except Exception as error:  # collected and checked below
             errors.append(error)
@@ -155,15 +165,14 @@ def test_votes_at_the_same_time_keep_the_chain_intact(test_db, admin_conn, count
     assert all(rows[i][1] == rows[i - 1][2] for i in range(1, len(rows)))
 
 
-def test_same_token_at_the_same_time_counts_only_once(test_db, admin_conn, counts):
+def test_same_token_at_the_same_time_counts_only_once(test_db, admin_conn, counts, token):
     """8 parallel attempts with one token: exactly one vote is stored (no ballot stuffing)."""
     results, errors = [], []
 
     def voter():
         try:
             with db.connect("app", dbname=test_db) as conn:
-                token = {"jti": "one-token", "election_id": "election-1"}
-                results.append(submit_ballot(conn, token, {"election_id": "election-1", "choice": "candidate-b"}))
+                results.append(submit_ballot(conn, token(jti="one-token"), {"election_id": "election-1", "choice": "candidate-b"}))
         except Exception as error:  # collected and checked below
             errors.append(error)
 
@@ -190,12 +199,13 @@ def test_a_failure_halfway_stores_nothing(vote, counts, monkeypatch):
     assert vote("candidate-a", jti="token-1") == RECORDED  # the token was not used up
 
 
-def test_command_line_stores_one_vote(test_db, admin_conn, counts, monkeypatch, capsys):
+def test_command_line_stores_one_vote(test_db, admin_conn, counts, monkeypatch, capsys, token):
     # Point the command line at the test database, so it cannot touch the dev database.
     monkeypatch.setattr(db, "database_name", lambda test=False: test_db)
     assert submit.main(["--election", "election-1", "--choice", "candidate-a"]) == 0
     assert submit.main(["--election", "election-1", "--choice", "candidate-b", "--token-id", "t1"]) == 0
     assert submit.main(["--election", "election-1", "--choice", "candidate-b", "--token-id", "t1"]) == 1
+    assert submit.main(["--election", "election-1", "--choice", "candidate-a", "--token", token()]) == 0
     output = capsys.readouterr().out
     assert '{"status": "RECORDED"}' in output and '{"status": "ALREADY_VOTED"}' in output
-    assert counts()["ballot"] == 2
+    assert counts()["ballot"] == 3

@@ -5,6 +5,9 @@
 # MVP database are added on purpose with: git add -f anchors/<file>.json
 anchors/*.json
 
+# Key pair of the local test Identity (dev_identity.py). Only for your own PC.
+dev-identity/
+
 # Python virtual environment and caches
 .venv/
 __pycache__/

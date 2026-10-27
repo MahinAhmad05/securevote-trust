@@ -45,6 +45,9 @@ jobs:
       ADMIN_PASSWORD: ci-only-admin-password
       APP_PASSWORD: ci-only-app-password
       AUDITOR_PASSWORD: ci-only-auditor-password
+      # The tests use their own test key. The three votes below use the local
+      # test Identity (dev_identity.py), which writes its key set to this file.
+      IDENTITY_JWKS: dev-identity/jwks.json
 
     steps:
       - uses: actions/checkout@v6

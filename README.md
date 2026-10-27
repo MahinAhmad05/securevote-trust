@@ -5,12 +5,15 @@ cannot be linked to a token through the tables, and makes any later change to
 the stored votes **detectable** with a SHA-256 hash chain and a verification
 script.
 
-Status: the token and ballot formats from Group B (Identity) and Group E (Core)
-are not decided yet. They are mocked in `adapters.py`, the only file that will
-change when they are. Everything else is final for the MVP.
+Status: the vote token is Group B's (Identity) real token. Trust checks its
+ES256 signature with Group B's public key (see "Vote tokens from Group B"
+below). The ballot format from Group E (Core) is not decided yet and is still
+mocked in `adapters.py`, the only file that will change when it is. Everything
+else is final for the MVP.
 
 Tested with Python 3.14 + PostgreSQL 18 and with Python 3.10 + PostgreSQL 16.
-Python 3.10 is the minimum (required by psycopg 3.3).
+The vote token check was added later and tested with Python 3.10, 3.13 and
+3.14 on PostgreSQL 16. Python 3.10 is the minimum (required by psycopg 3.3).
 
 ## Files
 
@@ -20,11 +23,12 @@ Python 3.10 is the minimum (required by psycopg 3.3).
 | `setup_db.py` | Creates the roles, both databases and the tables. Safe to run again |
 | `db.py` | Opens database connections from the settings in `.env`. The only file that reads passwords |
 | `canonical.py` | The hash rules: canonical JSON, SHA-256, genesis value |
-| `adapters.py` | Reads and checks the token and the ballot. **Mock** until Groups B and E deliver |
+| `adapters.py` | Checks Group B's vote token (signature, expiry) and the ballot. The ballot is a **mock** until Group E delivers |
+| `dev_identity.py` | Local test Identity: signs tokens like Group B on your own PC, for tests and demos |
 | `submit.py` | `submit_ballot()`: stores one vote. Can also be run from the terminal |
 | `verify_chain.py` | Checks the chain of one election and prints a report |
 | `anchors/` | Anchor files (see `anchors/README.md`) |
-| `tests/` | 117 tests: hash rules, submission, lock-down, verification, known limitations |
+| `tests/` | 158 tests: hash rules, submission, vote tokens, Group B's own token code, lock-down, verification, known limitations |
 | `ci-draft/trust-ci.yml` | Proposed GitHub Actions workflow, for Group A to approve |
 
 ## Setup (once per person, Windows)
@@ -45,6 +49,8 @@ Open `.env` and fill in:
 - `ADMIN_PASSWORD`: the password of your `postgres` user.
 - `APP_PASSWORD` and `AUDITOR_PASSWORD`: two new passwords you choose.
 
+`IDENTITY_JWKS` can stay as it is: it points to the local test Identity.
+
 Then:
 
 ```
@@ -64,14 +70,20 @@ If `.venv\Scripts\activate` says "running scripts is disabled", run once:
 ```
 python submit.py --election election-1 --choice candidate-a
 python submit.py --election election-1 --choice candidate-b --token-id my-token
+python submit.py --election election-1 --choice candidate-a --token <token from Group B>
+python dev_identity.py
 python verify_chain.py --election election-1
 python verify_chain.py --election election-1 --write-anchor anchors/election-1.json
 python verify_chain.py --election election-1 --anchor anchors/election-1.json
 python setup_db.py --reset
 ```
 
-- `submit.py` uses a random mock token unless you give `--token-id`. Give the
-  same `--token-id` twice to see a double vote being refused.
+- `submit.py` gets a signed token from the local test Identity unless you give
+  `--token` (a real token from Group B). `--token-id` chooses the token id of
+  the test token: give the same `--token-id` twice to see a double vote being
+  refused.
+- `dev_identity.py` prints one token from the local test Identity. The first
+  time, it makes a key pair in `dev-identity/` (ignored by git).
 - Mock elections and options are in `adapters.py` (`election-1`,
   `referendum-1`, `test-æøå`).
 - `verify_chain.py` exits with 0 when all checks pass (warnings allowed),
@@ -94,19 +106,49 @@ Three tables in schema `trust`, with no foreign keys between them:
 | `audit_log` | `election_id`, `seq`, `event_type`, `period` (UTC day), `payload_hash`, `prev_hash`, `row_hash` | the ballot itself, the token |
 
 The primary key of `used_token` makes the database refuse a token that has
-already been used. Only a SHA-256 hash of the token id (`jti`) is stored.
+already been used, in any election. Only a SHA-256 hash of the token id (`jti`)
+is stored.
 
 `period` is the UTC date. A vote cast between midnight and 01:00 (winter) or
 02:00 (summer) Norwegian time therefore gets the previous date. The resolution
 is the constant `PERIOD_FORMAT` in `submit.py`.
+
+### Vote tokens from Group B
+
+Group B (Identity) gives an eligible voter one vote token per election. The
+token is a JWT (`header.payload.signature`) signed with ES256, with three
+claims: `jti` (a random UUID), `iat` (issued at) and `exp` (5 minutes later).
+It holds nothing about the voter. Group B publishes its public key as a JWKS
+at `/api/v1/jwks`.
+
+`adapters.parse_token()` accepts a token only if:
+
+- it is signed with ES256 by a key in Group B's JWKS (no other algorithm is
+  accepted, so an unsigned token or an HS256 token made with the public key is
+  refused),
+- `jti`, `iat` and `exp` are present, it has not expired and `iat` is not in
+  the future (30 seconds allowed for clock differences),
+- it has no `sub` claim (a vote token must never name the voter),
+- `jti` is 1-128 characters.
+
+Only the SHA-256 hash of `jti` is stored. `iat`, `exp` and the token itself are
+never stored. If a token ever has an `election_id` claim, it must match the
+ballot.
+
+The setting `IDENTITY_JWKS` says where the public key comes from: Group B's
+URL (`http://localhost:8080/api/v1/jwks` when their service runs), fetched
+once and reused for 5 minutes, or a JSON file with the same content. The local
+test Identity (`dev_identity.py`) writes such a file in `dev-identity/`. If
+the key cannot be loaded, `submit_ballot()` raises an error, like when the
+database is down: nothing is stored and the token is not used up.
 
 ### Storing a vote
 
 `submit_ballot(conn, raw_token, raw_ballot)` does everything in one
 transaction, so a vote is stored completely or not at all:
 
-1. `adapters.py` checks the token and the ballot. Bad input is rejected,
-   never corrected.
+1. `adapters.py` checks the token (signature and expiry) and the ballot. Bad
+   input is rejected, never corrected.
 2. A lock per election (`pg_advisory_xact_lock`) makes votes in the same
    election take turns, so two votes never get the same place in the chain.
 3. The token hash is inserted into `used_token` with `ON CONFLICT DO NOTHING`.
@@ -193,13 +235,25 @@ Not protected (documented and tested in `tests/test_limitations.py`):
   which token was issued to which voter.
 - **The order of ballots is visible.** Integrity needs an order: `seq` and
   `payload_hash` show which ballot was stored N-th. Order alone reveals
-  nothing, but it does next to any list of who voted when (for example a
-  per-voter `voted_time` in another table). PostgreSQL also keeps insertion
-  order in `ctid`, backups (`pg_dump`) and the write-ahead log.
+  nothing, but it does next to any list of who voted when. Group B stores
+  such a list: `token_issued_at` per voter, rounded to 15 minutes. A token
+  expires after 5 minutes, so someone with both databases can roughly match
+  stretches of the chain to Group B's 15-minute windows. A window with only
+  one voter can reveal that vote. PostgreSQL also keeps insertion order in
+  `ctid`, backups (`pg_dump`) and the write-ahead log.
+- **A token is not bound to an election.** Group B's token does not say which
+  election it is for, so a voter who may vote in one election can use the
+  token in another. One token still gives only one vote in total. This is
+  closed if Group B adds an `election_id` claim: `submit_ballot()` already
+  checks it.
 - **A superuser can switch the triggers off.** Only detection (with an anchor)
   helps against this.
-- **A compromised app can insert fake votes with fake tokens.** That must be
-  stopped earlier, by real signed tokens from Group B.
+- **A compromised app can insert fake votes.** `sv_app` may insert rows
+  directly, without going through the token check. Check 6 only compares
+  counts. The signed tokens stop fake votes that come through
+  `submit_ballot()`, not someone who controls the app itself. Comparing the
+  number of ballots with the number of tokens Group B issued (voters with
+  `has_voted`) would reveal extra votes.
 - **Anyone with access to the database files** (data directory, WAL, backups)
   is outside what database rules can stop.
 - **Small elections.** If only one person voted on a given day, the day in
@@ -222,22 +276,26 @@ The chain is *tamper-evident*, not *tamper-proof*, and the ballots are
 
 Waiting for other groups:
 
-- **Group B:** the real token. `parse_token()` will then check the signature,
-  expiry and election id (for example with PyJWT) and return the `jti`.
-  Group B should not store which token was issued to which voter, and should
-  not store a precise voting time per voter.
+- **Group B:** done. Trust checks Group B's ES256 vote tokens with the public
+  key from `/api/v1/jwks` (set `IDENTITY_JWKS` to that URL). Group B does not
+  store which token was issued to which voter. Optional improvements: an
+  `election_id` claim (binds a token to one election) and a `kid` in the token
+  header (makes changing keys easier). `tests/test_identity_contract.py` runs
+  Group B's own `create_voting_token()`, so a change in their format is
+  noticed.
 - **Group E:** the real ballot format and how to check that an election is
   open and an option is valid. `parse_ballot()` and `MOCK_OPTIONS` are then
   replaced. Results can be counted from the view `v_ballot`.
 - **Group A:** the Trust database should run on its own PostgreSQL instance,
   because transaction ids (`xmin`) are shared by all databases on one server.
-  Never log request bodies of vote submissions.
+  Never log request bodies of vote submissions or vote tokens: a logged
+  token's `jti` leads straight to its row in `used_token`.
 - **Group C:** after a vote, show only "Your vote has been recorded"; for a
   used token, "You have already voted in this election".
 
 ## Further work
 
-- Real tokens (Group B) and real ballots (Group E).
+- Real ballots (Group E), and an `election_id` claim in Group B's tokens.
 - Sealed batches: one log row per hour with a hash of all that hour's ballots
   sorted by `ballot_id`, so the chain no longer shows the order inside the hour.
 - Signed anchors or log rows (needs key management), and HMAC instead of a
