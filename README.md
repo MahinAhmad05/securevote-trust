@@ -1,19 +1,57 @@
-# SecureVote Trust (Group D)
+# SecureVote Trust
 
-The Trust component receives authorised votes, stores them so that a ballot
-cannot be linked to a token through the tables, and makes any later change to
-the stored votes **detectable** with a SHA-256 hash chain and a verification
-script.
+Tamper-evident ballot storage for an online voting MVP, built with Python and
+PostgreSQL. Ballots are stored so that they cannot be linked to the voter, and
+any later change to the stored votes is **detectable**.
 
-Status: the vote token is Group B's (Identity) real token. Trust checks its
-ES256 signature with Group B's public key (see "Vote tokens from Group B"
-below). The ballot format from Group E (Core) is not decided yet and is still
-mocked in `adapters.py`, the only file that will change when it is. Everything
-else is final for the MVP.
+> **Team project.** Built by Group D (SecureVote Trust) in the course DATA3710
+> IT Project in Practice at OsloMet - Oslo Metropolitan University, autumn 2026.
+> SecureVote was an international project with the Portuguese partners Speak Out
+> and ZEEKO, in which five student teams each built one part of a shared MVP.
+> This repository contains only the Trust component.
 
-Tested with Python 3.14 + PostgreSQL 18 and with Python 3.10 + PostgreSQL 16.
-The vote token check was added later and tested with Python 3.10, 3.13 and
-3.14 on PostgreSQL 16. Python 3.10 is the minimum (required by psycopg 3.3).
+## About the project
+
+- **SecureVote** is an MVP for secure online voting in organizational elections,
+  membership votes and simulated referendums. Legally binding elections were
+  out of scope. Five teams built it together: Platform (A), Identity (B),
+  Experience (C), Trust (D) and Core (E).
+- **Trust's job** is to receive an authorized vote, store it with no link to the
+  voter, and make any later change detectable, without inventing new
+  cryptography.
+- **Group D:** Mahin Ahmad, Henni Abdul-Hafiz (team lead), Batin Gökgül,
+  Abdallah Isifan and Las Ali.
+- **My role (Mahin Ahmad):** co-developed the component, was responsible for the
+  analysis of how vote integrity is protected (hash chain instead of
+  blockchain), integrated Group B's signed vote tokens, wrote the setup guide
+  for the team, coordinated interfaces with the other teams and co-wrote the
+  final report.
+
+## Highlights
+
+- One SHA-256 hash chain per election, with canonical JSON and a verifier that
+  runs eight checks.
+- Append-only storage in three layers: privileges, triggers (also for the table
+  owner) and detection with an anchor kept outside the database.
+- Identity separated from the ballot: ES256-signed one-time vote tokens, three
+  tables without foreign keys, random UUIDs and no timestamp on the ballot.
+- Double voting stopped atomically, also under concurrent requests.
+- 158 automated tests, including simulated attacks by a database superuser and
+  tests that document the known limitations.
+
+## About this repository
+
+- The code was extracted with its commit history from the teams' shared
+  SecureVote repository. Code from the other teams is not included.
+- The three contract tests in `tests/test_identity_contract.py` run Group B's
+  own token code and are skipped here, so a test run shows 155 passed and
+  3 skipped.
+- The ballot format from Group E (Core) was not final when the project ended,
+  so ballots are still mocked in `adapters.py`, the only file that would change.
+- Developed with AI assistance (Claude) for brainstorming, design review and
+  code drafts. All code was reviewed, tested and adapted by the team.
+- This is graded coursework. If you are a student, do not submit it as your own
+  work.
 
 ## Files
 
@@ -23,15 +61,18 @@ The vote token check was added later and tested with Python 3.10, 3.13 and
 | `setup_db.py` | Creates the roles, both databases and the tables. Safe to run again |
 | `db.py` | Opens database connections from the settings in `.env`. The only file that reads passwords |
 | `canonical.py` | The hash rules: canonical JSON, SHA-256, genesis value |
-| `adapters.py` | Checks Group B's vote token (signature, expiry) and the ballot. The ballot is a **mock** until Group E delivers |
+| `adapters.py` | Checks Group B's vote token (signature, expiry) and the ballot. The ballot is a **mock** (see above) |
 | `dev_identity.py` | Local test Identity: signs tokens like Group B on your own PC, for tests and demos |
 | `submit.py` | `submit_ballot()`: stores one vote. Can also be run from the terminal |
 | `verify_chain.py` | Checks the chain of one election and prints a report |
 | `anchors/` | Anchor files (see `anchors/README.md`) |
 | `tests/` | 158 tests: hash rules, submission, vote tokens, Group B's own token code, lock-down, verification, known limitations |
-| `ci-draft/trust-ci.yml` | Proposed GitHub Actions workflow, for Group A to approve |
+| `ci-draft/trust-ci.yml` | Proposed GitHub Actions workflow for the shared repository (not active here) |
 
-## Setup (once per person, Windows)
+## Setup (Windows)
+
+Tested with Python 3.14 + PostgreSQL 18 and with Python 3.10 + PostgreSQL 16.
+Python 3.10 is the minimum (required by psycopg 3.3).
 
 You need Git, VS Code with the Python extension, Python 3.14 and PostgreSQL 18
 running on port 5432. In a terminal in VS Code:
@@ -58,9 +99,9 @@ python setup_db.py
 pytest
 ```
 
-All tests green means the setup is done. `setup_db.py` creates the databases
-`securevote_trust` (for you) and `securevote_trust_test` (emptied by the tests
-before every test). Running it again keeps all data.
+155 passed and 3 skipped means the setup is done. `setup_db.py` creates the
+databases `securevote_trust` (for you) and `securevote_trust_test` (emptied by
+the tests before every test). Running it again keeps all data.
 
 If `.venv\Scripts\activate` says "running scripts is disabled", run once:
 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
@@ -263,7 +304,7 @@ Not protected (documented and tested in `tests/test_limitations.py`):
 The chain is *tamper-evident*, not *tamper-proof*, and the ballots are
 *unlinkable for the app and the auditor*, not *anonymous for everyone*.
 
-## Integration with other groups
+## Integration with the other SecureVote teams
 
 `submit_ballot(conn, raw_token, raw_ballot) -> dict` is the interface.
 `conn` comes from `db.connect("app")`.
@@ -274,24 +315,24 @@ The chain is *tamper-evident*, not *tamper-proof*, and the ballots are
 | `{"status": "ALREADY_VOTED"}` | The token has been used; nothing was stored |
 | `{"status": "REJECTED", "reason": "..."}` | Bad token or ballot; nothing was stored |
 
-Waiting for other groups:
+Status per team when the project ended (November 2026):
 
-- **Group B:** done. Trust checks Group B's ES256 vote tokens with the public
-  key from `/api/v1/jwks` (set `IDENTITY_JWKS` to that URL). Group B does not
-  store which token was issued to which voter. Optional improvements: an
-  `election_id` claim (binds a token to one election) and a `kid` in the token
-  header (makes changing keys easier). `tests/test_identity_contract.py` runs
-  Group B's own `create_voting_token()`, so a change in their format is
+- **Group B (Identity):** done. Trust checks Group B's ES256 vote tokens with
+  the public key from `/api/v1/jwks` (set `IDENTITY_JWKS` to that URL). Group B
+  does not store which token was issued to which voter. Optional improvements:
+  an `election_id` claim (binds a token to one election) and a `kid` in the
+  token header (makes changing keys easier). `tests/test_identity_contract.py`
+  runs Group B's own `create_voting_token()`, so a change in their format is
   noticed.
-- **Group E:** the real ballot format and how to check that an election is
-  open and an option is valid. `parse_ballot()` and `MOCK_OPTIONS` are then
+- **Group E (Core):** the real ballot format and how to check that an election
+  is open and an option is valid. `parse_ballot()` and `MOCK_OPTIONS` are then
   replaced. Results can be counted from the view `v_ballot`.
-- **Group A:** the Trust database should run on its own PostgreSQL instance,
-  because transaction ids (`xmin`) are shared by all databases on one server.
-  Never log request bodies of vote submissions or vote tokens: a logged
+- **Group A (Platform):** the Trust database should run on its own PostgreSQL
+  instance, because transaction ids (`xmin`) are shared by all databases on one
+  server. Never log request bodies of vote submissions or vote tokens: a logged
   token's `jti` leads straight to its row in `used_token`.
-- **Group C:** after a vote, show only "Your vote has been recorded"; for a
-  used token, "You have already voted in this election".
+- **Group C (Experience):** after a vote, show only "Your vote has been
+  recorded"; for a used token, "You have already voted in this election".
 
 ## Further work
 
@@ -306,3 +347,7 @@ Waiting for other groups:
 
 The schema is only created when schema `trust` does not exist. After a change
 to `sql/schema.sql`, run `python setup_db.py --reset` (this deletes data).
+
+## License
+
+No license is granted. All rights reserved by the authors (Group D).
